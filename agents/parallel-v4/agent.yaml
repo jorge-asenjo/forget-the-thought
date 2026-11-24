@@ -1,0 +1,6 @@
+name: swe_parallel
+agent_class: SequentialAgent
+description: Prepares four working copies, lets three engineers fix the issue in parallel while a referee waits, then the referee keeps the best candidate and submits.
+sub_agents:
+  - config_path: sub_agents/setup.yaml
+  - config_path: sub_agents/explore.yaml

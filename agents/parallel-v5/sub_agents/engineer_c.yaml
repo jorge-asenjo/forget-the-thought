@@ -1,0 +1,10 @@
+name: engineer_c
+description: Engineer c. Fixes the issue in /workspace/.wt/cand_c and writes a reproduction script.
+model: gemma-4-31b-it-qat-w4a16-ct
+instruction: !include ../prompts/engineer_c.md
+tools:
+  - run_command
+  - get_status
+skills:
+  - skills/branches
+generate_content_config: !include ../configs/sampling_c.yaml

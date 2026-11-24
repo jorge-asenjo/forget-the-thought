@@ -1,0 +1,8 @@
+name: engineers
+agent_class: ParallelAgent
+description: Three engineers fix the same issue independently, each in its own working copy and session, while the referee waits for them.
+sub_agents:
+  - config_path: launch_a.yaml
+  - config_path: launch_b.yaml
+  - config_path: launch_c.yaml
+  - config_path: referee.yaml

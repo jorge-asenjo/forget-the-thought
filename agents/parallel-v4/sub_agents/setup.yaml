@@ -1,0 +1,8 @@
+name: setup
+description: Creates the extra working copies used by the parallel engineers.
+model: gemma-4-31b-it-qat-w4a16-ct
+instruction: !include ../prompts/setup.md
+include_contents: none
+skills:
+  - skills/branches
+generate_content_config: !include ../configs/fast.yaml

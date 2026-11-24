@@ -1,19 +1,29 @@
-"""Shared loader for the agent traces of ../gemma-4-developer-agent/runs.
+"""Shared loader for the agent traces, raw (../gemma-4-developer-agent/runs) or as released in data/.
 
-A result directory holds task_results.jsonl and traces/trace_<task>.json (ATIF-v1.7). Single-agent runs keep it in
-runs/<run>/results/; sessions that evaluate several agents back to back keep one per agent in
+A raw result directory holds task_results.jsonl and traces/trace_<task>.json (ATIF-v1.7). Single-agent runs keep it
+in runs/<run>/results/; sessions that evaluate several agents back to back keep one per agent in
 runs/<run>/results/<agent>/.
+The released copy (data/runs/<key>/, built by release.py) holds task_results.jsonl and traces.jsonl.gz, one redacted
+trace per line. Runs on competition tasks have no traces there; their sessions are rebuilt from data/calls.csv.gz.
 One "LLM call" is one agent step with a `metrics` block. A call can carry several tool calls.
 """
 
 from __future__ import annotations
 
 import collections
+import csv
+import gzip
+import hashlib
 import json
+import os
 import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 RUNS = ROOT.parent / "gemma-4-developer-agent" / "runs"
+DATA = ROOT / "data"
+CALLS = DATA / "calls.csv.gz"
+# TRACES=raw reads ../gemma-4-developer-agent/runs, TRACES=released reads data/; auto (default) prefers raw.
+SOURCE = os.environ.get("TRACES", "auto")
 
 ENGINEERS = {"engineer_a", "engineer_b", "engineer_c"}
 BASE = {"swe_agent"}
@@ -49,13 +59,20 @@ BARE = 20  # estimated reasoning tokens at or below this = a call emitted with (
 PLACEHOLDER = "(The reasoning for this step has been removed from the history.)"  # tools/g4da_history.py
 
 
+def result_dir(key: str) -> pathlib.Path:
+    raw = RUNS / RUN_INFO[key]["path"]
+    if SOURCE == "raw" or (SOURCE == "auto" and (raw / "task_results.jsonl").exists()):
+        return raw
+    return DATA / "runs" / key
+
+
 def available() -> list[str]:
-    return [k for k, v in RUN_INFO.items() if (RUNS / v["path"] / "task_results.jsonl").exists()]
+    return [k for k in RUN_INFO if (result_dir(k) / "task_results.jsonl").exists()]
 
 
 def load_results(key: str) -> dict:
     out = {}
-    for line in (RUNS / RUN_INFO[key]["path"] / "task_results.jsonl").open(encoding="utf-8"):
+    for line in (result_dir(key) / "task_results.jsonl").open(encoding="utf-8"):
         r = json.loads(line)
         out[r["instance_id"]] = r
     return out
@@ -71,6 +88,33 @@ def call_tokens(tool_calls: list) -> float:
                for tc in tool_calls)
 
 
+def digest(text: str) -> str:
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
+
+
+def obs_digest(step: dict) -> str:
+    o = step.get("observation")
+    return digest(json.dumps(o.get("content") if isinstance(o, dict) else o, sort_keys=True, ensure_ascii=False))
+
+
+def traces(key: str):
+    """(task, ATIF trace) pairs in task order."""
+    d = result_dir(key)
+    if (d / "traces").is_dir():
+        for f in sorted((d / "traces").glob("trace_*.json")):
+            yield f.stem.removeprefix("trace_"), json.loads(f.read_text(encoding="utf-8"))
+    elif (d / "traces.jsonl.gz").exists():
+        with gzip.open(d / "traces.jsonl.gz", "rt", encoding="utf-8") as fh:
+            for line in fh:
+                r = json.loads(line)
+                yield r["task"], r["trace"]
+
+
+def has_traces(key: str) -> bool:
+    d = result_dir(key)
+    return (d / "traces").is_dir() or (d / "traces.jsonl.gz").exists()
+
+
 _CACHE: dict = {}
 
 
@@ -78,11 +122,12 @@ def sessions(key: str) -> list[dict]:
     """One record per (task, role) session with its ordered LLM calls; repeats already flagged."""
     if key in _CACHE:
         return _CACHE[key]
+    if not has_traces(key):
+        _CACHE[key] = sessions_from_calls(key)
+        return _CACHE[key]
     roles = RUN_INFO[key]["roles"]
     out = []
-    for f in sorted((RUNS / RUN_INFO[key]["path"] / "traces").glob("trace_*.json")):
-        task = f.stem.removeprefix("trace_")
-        t = json.loads(f.read_text(encoding="utf-8"))
+    for task, t in traces(key):
         by_role = collections.defaultdict(list)
         overflow = 0
         for s in t["steps"]:
@@ -102,13 +147,38 @@ def sessions(key: str) -> list[dict]:
                 "reasoning_est": ct - call_tokens(tcs),
                 "visible_chars": len(s.get("message") or ""),
                 "message": (s.get("message") or "")[:400],  # thought text when thoughts are kept (event_type thinking)
-                "obs": hash(json.dumps((s.get("observation") or {}).get("content") if isinstance(s.get("observation"), dict) else s.get("observation"), sort_keys=True, ensure_ascii=False)),
+                "obs": obs_digest(s),
                 "elapsed": (s.get("extra") or {}).get("elapsed_s"),
             })
         for role, calls in by_role.items():
             mark_repeats(calls)
             out.append({"task": task, "role": role, "calls": calls, "trace_overflow": overflow})
     _CACHE[key] = out
+    return out
+
+
+def sessions_from_calls(key: str) -> list[dict]:
+    """Sessions rebuilt from the per-call table, for runs whose traces are not released (no text)."""
+    by = {}
+    with gzip.open(CALLS, "rt", encoding="utf-8", newline="") as fh:
+        for r in csv.DictReader(fh):
+            if r["run"] != key:
+                continue
+            s = by.setdefault((r["task"], r["role"]), {"task": r["task"], "role": r["role"], "calls": [],
+                                                       "trace_overflow": int(r["trace_overflow"])})
+            s["calls"].append({
+                "completion": int(r["completion_tokens"]),
+                "prompt": int(r["prompt_tokens"]),
+                "keys": r["call_keys"].split(),
+                "reasoning_est": float(r["reasoning_est"]) if "." in r["reasoning_est"] else int(r["reasoning_est"]),
+                "visible_chars": int(r["message_chars"]),
+                "message": PLACEHOLDER if r["placeholder_thought"] == "1" else "",
+                "obs": r["obs_digest"],
+                "elapsed": float(r["elapsed_s"]) if r["elapsed_s"] else None,
+            })
+    out = list(by.values())
+    for s in out:
+        mark_repeats(s["calls"])
     return out
 
 

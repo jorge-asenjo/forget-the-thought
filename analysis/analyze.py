@@ -1,6 +1,7 @@
 """Thought retention vs. thought stripping in Gemma 4 31B coding agents: metrics from the Kaggle runs.
 
 Usage: python analysis/analyze.py  ->  prints tables and writes analysis/out/metrics.json
+(TRACES=released reads only the released data in data/; see traces.py)
 """
 
 from __future__ import annotations
@@ -11,14 +12,14 @@ import math
 import statistics
 import sys
 
-from traces import PLACEHOLDER, RUN_INFO, ROOT, available, load_results, sessions
+from traces import PLACEHOLDER, RUN_INFO, ROOT, available, has_traces, load_results, sessions
 
 OUT = ROOT / "analysis" / "out"
 
 
 def calibrate(key="par-v4-stripped"):
     """Residual completion tokens of late stripped calls (index >= 10)."""
-    res = sorted(c["reasoning_est"] for s in sessions(key) for c in s["calls"][10:] if c["tool_calls"])
+    res = sorted(c["reasoning_est"] for s in sessions(key) for c in s["calls"][10:] if c["keys"])
     return {"n": len(res), "p10": res[len(res) // 10], "p50": res[len(res) // 2], "p90": res[9 * len(res) // 10]}
 
 
@@ -268,7 +269,7 @@ def main():
         oa, ob = sum(t["only_a"] for t in pooled3), sum(t["only_b"] for t in pooled3)
         tests["pooled kept vs stripped, incl. 12B"] = {"only_a": oa, "only_b": ob, "p": sign_test(oa, ob)}
         print("pooled kept vs stripped incl. 12B", tests["pooled kept vs stripped, incl. 12B"])
-    for k in [k for k in keys if RUN_INFO[k]["policy"] in ("kept", "last1", "placeholder")]:
+    for k in [k for k in keys if RUN_INFO[k]["policy"] in ("kept", "last1", "placeholder") and has_traces(k)]:
         th = [c["message"] for s in sessions(k) for c in s["calls"]]
         ph = sum("removed from the history" in t for t in th)
         print(f"{k:16} thought text: median {statistics.median(len(t) for t in th):.0f} chars, empty {sum(not t for t in th)},"

@@ -1,0 +1,15 @@
+name: launch_a
+description: Starts engineer a in its own session and marks it as done when it returns.
+model: gemma-4-31b-it-qat-w4a16-ct
+instruction: |
+  1. Call the tool `engineer_a` exactly once, with the request "Fix the issue in your working copy."
+  2. When it returns, whatever it says, call `run_skill_script` with `skill_name` = "branches" and `file_path` = "scripts/done_a.py" and no other arguments.
+  3. Reply with the single word: done.
+include_contents: none
+tools:
+  - agent_tool:
+      config_path: engineer_a.yaml
+      skip_summarization: false
+skills:
+  - skills/branches
+generate_content_config: !include ../configs/launch.yaml

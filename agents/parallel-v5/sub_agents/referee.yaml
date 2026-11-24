@@ -1,0 +1,10 @@
+name: referee
+description: Waits for the engineers, keeps the best candidate in /workspace and submits it.
+model: gemma-4-31b-it-qat-w4a16-ct
+instruction: !include ../prompts/referee.md
+include_contents: none
+tools:
+  - submit_patch
+skills:
+  - skills/branches
+generate_content_config: !include ../configs/fast.yaml
